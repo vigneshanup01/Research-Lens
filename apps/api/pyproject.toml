@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "researchlens-api"
+version = "0.1.0"
+description = "ResearchLens HTTP API."
+requires-python = ">=3.12"
+dependencies = [
+    "researchlens-core",
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "redis>=5.0",
+    "celery>=5.4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["researchlens_api"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

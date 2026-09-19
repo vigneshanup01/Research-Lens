@@ -1,0 +1,20 @@
+# Fallback Postgres image: pgvector built on top of postgres:16-alpine.
+#
+# The default stack uses the official pgvector/pgvector:pg16 image. Use this
+# only when that image cannot be pulled (some networks fail on its large
+# Debian layers):
+#
+#   docker compose -f docker-compose.yml -f docker-compose.pgvector-build.yml up -d --wait
+FROM postgres:16-alpine
+
+ARG PGVECTOR_VERSION=v0.8.0
+
+RUN apk add --no-cache --virtual .build-deps build-base git \
+    && git clone --branch "${PGVECTOR_VERSION}" --depth 1 \
+       https://github.com/pgvector/pgvector.git /tmp/pgvector \
+    && cd /tmp/pgvector \
+    # with_llvm=no skips the JIT bitcode, which needs an exact clang match.
+    && make with_llvm=no \
+    && make install with_llvm=no \
+    && rm -rf /tmp/pgvector \
+    && apk del .build-deps

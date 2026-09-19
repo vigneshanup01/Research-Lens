@@ -1,0 +1,12 @@
+# Overlay for networks that cannot pull pgvector/pgvector:pg16 (its Debian
+# layers are large and some CDNs drop them). Builds pgvector on the alpine
+# Postgres image instead — same extension, same schema, slower first start.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.pgvector-build.yml up -d --wait
+
+services:
+  postgres:
+    image: researchlens/postgres-pgvector:pg16-alpine
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.postgres

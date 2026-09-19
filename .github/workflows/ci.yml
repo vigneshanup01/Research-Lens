@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  python:
+    name: python (lint, types, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install packages
+        run: pip install -e "./packages/core[dev]" -e ./apps/api -e ./apps/worker
+
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Type check
+        run: mypy packages/core/researchlens_core apps/api/researchlens_api apps/worker/researchlens_worker
+
+      - name: Tests
+        run: pytest
+
+  web:
+    name: web (lint, types, tests, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx vite build
+
+  migrations:
+    name: migrations apply cleanly
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: researchlens
+          POSTGRES_PASSWORD: researchlens
+          POSTGRES_DB: researchlens
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U researchlens"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RL_DATABASE_URL: postgresql+psycopg://researchlens:researchlens@localhost:5432/researchlens
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - run: pip install -e "./packages/core[dev]"
+
+      - name: Upgrade to head
+        run: alembic -c packages/core/alembic.ini upgrade head
+
+      - name: Schema matches the models
+        # An empty autogenerate diff means no model change went unmigrated.
+        run: alembic -c packages/core/alembic.ini check
+
+      - name: Downgrade to base
+        run: alembic -c packages/core/alembic.ini downgrade base
+
+  stack:
+    name: docker compose stack is healthy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the stack
+        run: docker compose up -d --build --wait --wait-timeout 420
+
+      - name: API is ready
+        run: |
+          curl -fsS http://localhost:8000/health | tee /dev/stderr | grep -q '"status":"ok"'
+          curl -fsS http://localhost:8000/health/ready | tee /dev/stderr | grep -q '"status":"ready"'
+
+      - name: Worker answers
+        run: |
+          docker compose exec -T worker python -c "
+          from researchlens_worker.tasks import ping
+          assert ping.delay().get(timeout=30) == 'pong'
+          print('worker ok')"
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

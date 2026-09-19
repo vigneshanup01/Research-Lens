@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "researchlens-worker"
+version = "0.1.0"
+description = "ResearchLens background pipeline (Celery)."
+requires-python = ">=3.12"
+dependencies = [
+    "researchlens-core",
+    "celery[redis]>=5.4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["researchlens_worker"]
+
+[tool.hatch.metadata]
+allow-direct-references = true

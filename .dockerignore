@@ -1,0 +1,16 @@
+.git
+.github
+**/node_modules
+**/dist
+**/__pycache__
+**/*.egg-info
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv
+.env
+data
+storage
+ml/artifacts
+eval/results
+README.md
