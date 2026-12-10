@@ -14,6 +14,7 @@ from celery import Celery
 from celery.signals import setup_logging, task_postrun, task_prerun
 from researchlens_core import configure_logging, get_logger, get_settings
 from researchlens_core.logging import set_request_id
+from researchlens_core.pipeline import TASK_ROUTES
 
 settings = get_settings()
 log = get_logger(__name__)
@@ -36,10 +37,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     result_expires=60 * 60 * 24,
     task_default_queue="default",
-    task_routes={
-        "researchlens.parse.*": {"queue": "parse"},
-        "researchlens.ml.*": {"queue": "ml"},
-    },
+    # Shared with the API's client, so both agree on where each stage runs.
+    # The compose worker consumes all three queues (-Q default,parse,ml).
+    task_routes=TASK_ROUTES,
 )
 
 
@@ -51,10 +51,25 @@ def _configure_celery_logging(**_: Any) -> None:
     )
 
 
+def _inbound_request_id(task: Any) -> str | None:
+    """The request id the API (or a previous stage) sent in the headers."""
+    request = getattr(task, "request", None)
+    if request is None:
+        return None
+    value = getattr(request, "request_id", None)
+    if value is None:
+        headers = getattr(request, "headers", None) or {}
+        value = headers.get("request_id")
+    return str(value) if value else None
+
+
 @task_prerun.connect
 def _bind_task_context(task_id: str | None = None, task: Any = None, **_: Any) -> None:
-    if task_id:
-        set_request_id(task_id)
+    # Prefer the originating HTTP request's id so one upload can be traced
+    # end to end; fall back to the task id.
+    request_id = _inbound_request_id(task) or task_id
+    if request_id:
+        set_request_id(request_id)
     log.info("task.started", task=getattr(task, "name", None), task_id=task_id)
 
 

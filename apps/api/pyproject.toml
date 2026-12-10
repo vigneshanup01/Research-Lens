@@ -14,6 +14,9 @@ dependencies = [
     "python-multipart>=0.0.9",
     "redis>=5.0",
     "celery>=5.4",
+    "pyjwt>=2.8",
+    "argon2-cffi>=23.1",
+    "email-validator>=2.1",
 ]
 
 [tool.hatch.build.targets.wheel]

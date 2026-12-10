@@ -6,9 +6,10 @@ so the PDFs, page renders and figure crops can move to S3 unchanged.
 
 from __future__ import annotations
 
+import re
 import uuid
 from functools import lru_cache
-from typing import Any
+from typing import Any, BinaryIO
 
 import boto3
 from botocore.client import Config
@@ -30,12 +31,30 @@ def get_s3_client() -> S3Client:
         aws_access_key_id=settings.s3_access_key,
         aws_secret_access_key=settings.s3_secret_key,
         region_name=settings.s3_region,
-        config=Config(signature_version="s3v4", retries={"max_attempts": 3}),
+        # Short connect timeout: an unreachable store should fail a health
+        # check in seconds, not hang it behind boto's default retries.
+        config=Config(
+            signature_version="s3v4",
+            retries={"max_attempts": 3, "mode": "standard"},
+            connect_timeout=3,
+            read_timeout=30,
+        ),
     )
 
 
+def safe_filename(filename: str) -> str:
+    """A filename safe to embed in an object key (no paths, no odd bytes)."""
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._")
+    return name[-200:] or "document.pdf"
+
+
 def document_key(document_id: uuid.UUID, filename: str) -> str:
-    return f"documents/{document_id}/source/{filename}"
+    return f"documents/{document_id}/source/{safe_filename(filename)}"
+
+
+def document_prefix(document_id: uuid.UUID) -> str:
+    return f"documents/{document_id}/"
 
 
 def page_image_key(document_id: uuid.UUID, page_number: int, *, thumb: bool = False) -> str:
@@ -57,6 +76,32 @@ def put_bytes(key: str, data: bytes, *, content_type: str = "application/octet-s
         Bucket=settings.s3_bucket, Key=key, Body=data, ContentType=content_type
     )
     return key
+
+
+def put_stream(
+    key: str, stream: BinaryIO, *, content_type: str = "application/octet-stream"
+) -> str:
+    """Upload from a file-like object; large bodies go up as multipart chunks."""
+    settings = get_settings()
+    stream.seek(0)
+    get_s3_client().upload_fileobj(
+        stream, settings.s3_bucket, key, ExtraArgs={"ContentType": content_type}
+    )
+    return key
+
+
+def delete_prefix(prefix: str) -> int:
+    """Delete every object under ``prefix``; returns how many were removed."""
+    settings = get_settings()
+    client = get_s3_client()
+    deleted = 0
+    paginator = client.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=prefix):
+        keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+        if keys:
+            client.delete_objects(Bucket=settings.s3_bucket, Delete={"Objects": keys})
+            deleted += len(keys)
+    return deleted
 
 
 def get_bytes(key: str) -> bytes:

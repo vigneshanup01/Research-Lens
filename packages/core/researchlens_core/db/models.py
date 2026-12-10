@@ -58,12 +58,30 @@ ELEMENT_TYPE_ENUM = _pg_enum(ElementType, "element_type")
 
 
 class DocumentStatus(enum.StrEnum):
+    """Where a document is in the ingestion pipeline.
+
+    ``uploaded`` → ``parsing`` → ``classifying`` → ``extracting`` →
+    ``embedding`` → ``indexed``, or ``failed`` from any stage. The status names
+    the stage *in progress*; per-stage detail lives on the document's jobs.
+    """
+
     UPLOADED = "uploaded"
     PARSING = "parsing"
-    PARSED = "parsed"
-    INDEXING = "indexing"
+    CLASSIFYING = "classifying"
+    EXTRACTING = "extracting"
+    EMBEDDING = "embedding"
     INDEXED = "indexed"
     FAILED = "failed"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in (DocumentStatus.INDEXED, DocumentStatus.FAILED)
+
+
+class WorkspaceRole(enum.StrEnum):
+    OWNER = "owner"
+    EDITOR = "editor"
+    VIEWER = "viewer"
 
 
 class FigureKind(enum.StrEnum):
@@ -113,11 +131,33 @@ class RunStatus(enum.StrEnum):
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "users"
 
+    # Stored lowercased; the unique constraint is what makes signup race-safe.
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str | None] = mapped_column(String(200))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     workspaces: Mapped[list[Workspace]] = relationship(back_populates="owner")
+    memberships: Mapped[list[WorkspaceMember]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class RefreshToken(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One issued refresh token; ``id`` is the JWT's ``jti``.
+
+    Tokens rotate on every use. Presenting a token that was already rotated or
+    revoked means it leaked, so every live token of that user is revoked.
+    """
+
+    __tablename__ = "refresh_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    replaced_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class Workspace(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -137,6 +177,33 @@ class Workspace(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     documents: Mapped[list[Document]] = relationship(
         back_populates="workspace", cascade="all, delete-orphan"
     )
+    members: Mapped[list[WorkspaceMember]] = relationship(
+        back_populates="workspace", cascade="all, delete-orphan"
+    )
+
+
+class WorkspaceMember(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Who may see a workspace, and what they may do in it.
+
+    Membership is the only path to a workspace's contents: the owner has a
+    row here too, so access checks never special-case ``owner_id``.
+    """
+
+    __tablename__ = "workspace_members"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id"),)
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[WorkspaceRole] = mapped_column(
+        _pg_enum(WorkspaceRole, "workspace_role"), nullable=False
+    )
+
+    workspace: Mapped[Workspace] = relationship(back_populates="members")
+    user: Mapped[User] = relationship(back_populates="memberships")
 
 
 # --------------------------------------------------------------------------
@@ -540,7 +607,13 @@ class Job(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """A unit of background work. Mirrors Celery state into something queryable."""
 
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_status_type", "status", "type"),)
+    __table_args__ = (
+        Index("ix_jobs_status_type", "status", "type"),
+        # One job per pipeline stage per document: the row a stage task claims,
+        # which is what makes a redelivered task a no-op. (NULLs are distinct,
+        # so document-less jobs such as evals are unaffected.)
+        UniqueConstraint("document_id", "type"),
+    )
 
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
@@ -606,8 +679,11 @@ __all__ = [
     "Message",
     "MessageRole",
     "Page",
+    "RefreshToken",
     "RunStatus",
     "Section",
     "User",
     "Workspace",
+    "WorkspaceMember",
+    "WorkspaceRole",
 ]

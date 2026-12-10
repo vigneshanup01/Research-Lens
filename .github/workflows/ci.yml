@@ -17,6 +17,25 @@ jobs:
   python:
     name: python (lint, types, tests)
     runs-on: ubuntu-latest
+    # Auth, isolation and pipeline tests run against real Postgres.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: researchlens
+          POSTGRES_PASSWORD: researchlens
+          POSTGRES_DB: researchlens
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U researchlens"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      RL_TEST_DATABASE_URL: postgresql+psycopg://researchlens:researchlens@localhost:5432/researchlens_test
+      # Fail, never skip, if the database is unreachable.
+      RL_TEST_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -119,6 +138,9 @@ jobs:
           from researchlens_worker.tasks import ping
           assert ping.delay().get(timeout=30) == 'pong'
           print('worker ok')"
+
+      - name: Sign up, upload, and watch the pipeline finish
+        run: python3 scripts/smoke_e2e.py --api http://localhost:8000 --timeout 120
 
       - name: Logs on failure
         if: failure()

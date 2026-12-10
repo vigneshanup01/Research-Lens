@@ -10,10 +10,13 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AppEnv = Literal["local", "ci", "test", "prod"]
+
+# Usable only outside prod; the validator below refuses it there.
+_DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me"
 
 
 class ComponentSettings(BaseModel):
@@ -67,9 +70,43 @@ class Settings(BaseSettings):
     # requires a migration, so it is deliberately a single global knob.
     embedding_dim: int = 768
 
+    # --- Auth -----------------------------------------------------------------
+    jwt_secret: SecretStr = SecretStr(_DEV_JWT_SECRET)
+    jwt_algorithm: str = "HS256"
+    access_token_ttl_seconds: int = 15 * 60
+    refresh_token_ttl_seconds: int = 14 * 24 * 60 * 60
+    refresh_cookie_name: str = "rl_refresh"
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+    )
+
+    # --- Uploads --------------------------------------------------------------
+    upload_max_bytes: int = 50 * 1024 * 1024
+    upload_max_pages: int = 500
+
+    # --- Pipeline -------------------------------------------------------------
+    pipeline_max_retries: int = 3
+    pipeline_retry_backoff_seconds: float = 2.0
+    # The Phase 1 stages are placeholders; a short pause makes progress visible.
+    pipeline_stage_delay_seconds: float = 1.0
+    # A stage left "running" longer than this is presumed dead (worker crash)
+    # and may be claimed again by a redelivered task.
+    pipeline_stale_after_seconds: int = 30 * 60
+
+    @model_validator(mode="after")
+    def _no_dev_secret_in_prod(self) -> Settings:
+        if self.app_env == "prod" and self.jwt_secret.get_secret_value() == _DEV_JWT_SECRET:
+            raise ValueError("RL_JWT_SECRET must be set in prod")
+        return self
+
     @property
     def is_local(self) -> bool:
         return self.app_env == "local"
+
+    @property
+    def secure_cookies(self) -> bool:
+        """Cookies need HTTPS everywhere except local development and tests."""
+        return self.app_env not in ("local", "test", "ci")
 
 
 @lru_cache

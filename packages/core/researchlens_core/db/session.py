@@ -26,6 +26,8 @@ def get_engine() -> Engine:
         pool_pre_ping=True,
         echo=settings.db_echo,
         future=True,
+        # Fail fast when Postgres is unreachable instead of hanging a request.
+        connect_args={"connect_timeout": 5},
     )
 
 

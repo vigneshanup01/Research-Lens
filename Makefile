@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 COMPOSE := docker compose
 
-.PHONY: help up down logs ps restart rebuild install lint format typecheck test test-web ci migrate migration psql shell-api shell-worker clean
+.PHONY: help up down logs ps restart rebuild install lint format typecheck test test-web smoke ci migrate migration psql shell-api shell-worker clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -38,8 +38,11 @@ format: ## Apply Ruff formatting and safe fixes
 typecheck: ## Mypy over all Python source
 	mypy packages/core/researchlens_core apps/api/researchlens_api apps/worker/researchlens_worker
 
-test: ## Python tests
+test: ## Python tests (DB tests use RL_TEST_DATABASE_URL; they skip without Postgres)
 	pytest
+
+smoke: ## End-to-end check against the running stack (make up first)
+	python scripts/smoke_e2e.py --api http://localhost:$${RL_API_PORT:-8000}
 
 test-web: ## Web tests
 	cd apps/web && npm test
